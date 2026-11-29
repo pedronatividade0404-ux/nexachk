@@ -1,4 +1,4 @@
-import { list, put } from '@vercel/blob';
+import { get, put } from '@vercel/blob';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import {createCipheriv,createDecipheriv,createHash,randomBytes} from 'node:crypto';
@@ -16,11 +16,17 @@ function decrypt(value:string){const raw=Buffer.from(value,'base64');if(raw.leng
 // Em produção, JSON é persistido como objeto no Vercel Blob. Em desenvolvimento usa ./data/state.json.
 export async function readState():Promise<State> {
   if (process.env.BLOB_READ_WRITE_TOKEN) {
-    const {blobs} = await list({prefix:key, limit:1});
-    if (!blobs.length) return empty();
-    const response = await fetch(blobs[0].url, {cache:'no-store'});
-    if (!response.ok) throw new Error('Não foi possível ler o armazenamento JSON.');
-    return {...empty(), ...(JSON.parse(decrypt(await response.text())) as Partial<State>)};
+    const result = await get(key, { access: 'private', useCache: false });
+    if (!result || result.statusCode !== 200) return empty();
+    const chunks: Uint8Array[] = [];
+    const reader = result.stream.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) chunks.push(value);
+    }
+    const encrypted = Buffer.concat(chunks).toString('utf8');
+    return {...empty(), ...(JSON.parse(decrypt(encrypted)) as Partial<State>)};
   }
   if (process.env.NODE_ENV === 'production') throw new Error('BLOB_READ_WRITE_TOKEN não configurado.');
   try { return {...empty(), ...JSON.parse(await fs.readFile(path.join(process.cwd(),'data/state.json'),'utf8'))}; }
@@ -29,7 +35,7 @@ export async function readState():Promise<State> {
 export async function writeState(state:State):Promise<void> {
   const body = JSON.stringify(state, null, 2);
   if (process.env.BLOB_READ_WRITE_TOKEN) {
-    await put(key, encrypt(body), {access:'public', contentType:'text/plain', addRandomSuffix:false, allowOverwrite:true, cacheControlMaxAge:0});
+    await put(key, encrypt(body), {access:'private', contentType:'text/plain', addRandomSuffix:false, allowOverwrite:true, cacheControlMaxAge:0});
     return;
   }
   if (process.env.NODE_ENV === 'production') throw new Error('BLOB_READ_WRITE_TOKEN não configurado.');
